@@ -2,12 +2,16 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { youtubeSource } = require("./youtube");
 
 const COMMANDS = {
   help: ["help"],
   now: ["now"],
   status: ["status"],
   suggest: ["suggest"],
+  queue: ["queue"],
+  remove: ["remove"],
+  skip: ["skip"],
   yes: ["yes"],
   no: ["no"],
   vote: ["vote"],
@@ -43,6 +47,8 @@ const DEFAULTS = {
   watermark: false,
   fontFile: "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
   twitchFormat: "best[height<=1080]/best",
+  youtubeVideoQueueLimit: 10,
+  youtubeMaxVideoSeconds: 7200,
   ytDlpPath: "yt-dlp",
   ffmpegPath: "ffmpeg",
   pollIntervalMs: 30000,
@@ -104,6 +110,11 @@ function twitchSource(input) {
   return { id: name, name, label: name, url: `https://www.twitch.tv/${name}` };
 }
 
+function liveSource(item) {
+  const youtube = youtubeSource(item);
+  return youtube?.kind === "live" ? youtube : twitchSource(item);
+}
+
 function validateConfig(raw, env = process.env) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new Error("Configuration must be a JSON object.");
@@ -143,16 +154,20 @@ function validateConfig(raw, env = process.env) {
     c.streamers.length > 30
   )
     fail(
-      "streamers must contain 1–30 Twitch usernames or channel URLs, in priority order.",
+      "streamers must contain 1–30 Twitch or YouTube live channels, in priority order.",
     );
   const sources = c.streamers.map((item, index) => {
-    const source = twitchSource(item);
-    if (!source) fail(`streamers[${index}] is not a Twitch channel.`);
+    const source = liveSource(item);
+    if (!source)
+      fail(`streamers[${index}] must be a Twitch or YouTube live channel.`);
     return { ...source, priority: index + 1 };
   });
   if (c.fallbackStreamer !== null) {
-    const fallback = twitchSource(c.fallbackStreamer);
-    if (!fallback) fail("fallbackStreamer must be a Twitch channel or null.");
+    const fallback = liveSource(c.fallbackStreamer);
+    if (!fallback)
+      fail(
+        "fallbackStreamer must be a Twitch or YouTube live channel, or null.",
+      );
     sources.push({ ...fallback, priority: sources.length + 1, fallback: true });
   }
   if (new Set(sources.map((s) => s.id)).size !== sources.length)
@@ -209,6 +224,8 @@ function validateConfig(raw, env = process.env) {
     fail("watchdogMinimumSpeed must be greater than 0 and at most 1.");
   if (c.probeConcurrency > 8 || c.offlineConfirmations > 10)
     fail("probeConcurrency must be <=8 and offlineConfirmations <=10.");
+  if (c.youtubeVideoQueueLimit > 10)
+    fail("youtubeVideoQueueLimit must be between 1 and 10.");
   if (!["software", "vaapi", "nvenc"].includes(c.encoder))
     fail("encoder must be software, vaapi or nvenc.");
   if (!/^p[1-7]$/.test(c.nvencPreset) || typeof c.nvencPreset !== "string")

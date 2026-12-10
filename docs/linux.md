@@ -84,7 +84,7 @@ From the same project folder:
 systemctl --user stop twitch2discord
 git pull --ff-only
 npm ci
-.venv/bin/python -m pip install --upgrade yt-dlp
+.venv/bin/python -m pip install --upgrade 'yt-dlp[default]'
 npm run diagnose
 systemctl --user start twitch2discord
 ```

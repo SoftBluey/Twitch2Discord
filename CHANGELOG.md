@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add YouTube live channels to the stream priority list.
+- Play and queue YouTube videos with listener votes, then resume live playback.
+- Recover interrupted YouTube media reads and drain buffered playback before moving on.
+- Add a separate Discord Stage service for looping a local movie at 720p30. It reconnects to the saved Stage after a failure and picks up destination changes from its config.
+
 ## 3.0.0
 
 - Configure streamers, fallback, command names, voting and encoding in config.json.

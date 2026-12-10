@@ -22,10 +22,11 @@ real playback on Linux before releasing media-library updates.
 
 - `index.js`: startup, Discord connection, shutdown.
 - `src/config.js`: settings, defaults and validation.
-- `src/twitch.js`: Twitch availability and stream URL lookup through yt-dlp.
+- `src/streams.js` / `src/youtube.js`: source availability, YouTube links, and playback URL lookup through yt-dlp.
 - `src/relay.js`: which stream to play, switching and retries.
 - `src/media.js`: FFmpeg encoding, progress monitoring and cleanup.
 - `src/commands.js` / `src/votes.js`: chat commands, permissions and votes.
+- `stage-loop/`: standalone movie playback and configuration for Discord Stage channels.
 - `scripts/`: checks, local encoding test and Linux service installation.
 - `test/` / `.github/`: regression tests and automated GitHub checks.
 

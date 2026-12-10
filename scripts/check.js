@@ -6,7 +6,7 @@ const { spawnSync } = require("node:child_process");
 const { validateConfig } = require("../src/config");
 const root = path.resolve(__dirname, "..");
 const files = ["index.js"];
-for (const directory of ["src", "scripts", "test"]) {
+for (const directory of ["src", "scripts", "stage-loop", "test"]) {
   for (const file of fs.readdirSync(path.join(root, directory)))
     if (file.endsWith(".js")) files.push(`${directory}/${file}`);
 }

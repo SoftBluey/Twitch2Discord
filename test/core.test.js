@@ -6,7 +6,8 @@ const { EventEmitter } = require("node:events");
 const { validateConfig, twitchSource } = require("../src/config");
 const { Relay } = require("../src/relay");
 const { Votes } = require("../src/votes");
-const { Twitch } = require("../src/twitch");
+const { Streams } = require("../src/streams");
+const { youtubeSource } = require("../src/youtube");
 const { Commands } = require("../src/commands");
 const { Limiter, abortable } = require("../src/async");
 const { Media, makeEncoder } = require("../src/media");
@@ -182,6 +183,102 @@ test("targets only accept Twitch channels, never arbitrary URLs or arguments", (
   assert.equal(twitchSource("@First").id, "first");
 });
 
+test("YouTube links normalize to single videos or channel live endpoints", () => {
+  const id = "jNQXAC9IVRw";
+  const video = youtubeSource(`https://www.youtube.com/watch?v=${id}`);
+  for (const input of [
+    `<https://youtu.be/${id}?si=share>`,
+    `https://youtube.com/shorts/${id}`,
+    `https://m.youtube.com/live/${id}`,
+    `https://www.youtube.com/watch?v=${id}&list=playlist`,
+  ])
+    assert.deepEqual(youtubeSource(input), video);
+  for (const input of [
+    "https://youtube.com/playlist?list=test",
+    `https://youtube.com.example.com/watch?v=${id}`,
+    `https://user@youtube.com/watch?v=${id}`,
+    `https://youtu.be/${id}/extra`,
+  ])
+    assert.equal(youtubeSource(input), null);
+  const mixed = config({
+    streamers: ["first", "https://youtube.com/@Example/live"],
+    fallbackStreamer:
+      "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA",
+  });
+  assert.deepEqual(
+    mixed.sources.map(({ id, priority }) => [id, priority]),
+    [
+      ["first", 1],
+      ["youtube:/@example", 2],
+      ["youtube:/channel/UCX6OQ3DkcsbYNE6H8uQQuVA", 3],
+    ],
+  );
+  assert.equal(mixed.sources[1].url, "https://www.youtube.com/@example/live");
+  assert.throws(() => config({ streamers: [video.url] }), /live channel/);
+  assert.throws(
+    () =>
+      config({
+        streamers: [mixed.sources[1].url, "https://youtube.com/@EXAMPLE"],
+      }),
+    /duplicates/,
+  );
+});
+
+test("YouTube probes distinguish replays and upcoming broadcasts from live playback", async () => {
+  const channel = youtubeSource("https://youtube.com/@Example");
+  const watch = youtubeSource("https://youtu.be/jNQXAC9IVRw");
+  let info = { title: "A\nvideo", live_status: "was_live", duration: 20 };
+  const provider = new Streams(
+    config({ probeCacheMs: 0, youtubeMaxVideoSeconds: 60 }),
+    async (_, args) => {
+      assert.ok(args.includes("--no-playlist"));
+      assert.equal(args.at(-2), "--");
+      assert.ok(args.includes("--js-runtimes"));
+      return {
+        stdout: args.includes("%(live_status)s")
+          ? info.live_status
+          : JSON.stringify(info),
+      };
+    },
+  );
+  const { signal } = new AbortController();
+  assert.equal(await provider.check(channel), "offline");
+  const video = await provider.inspect(watch, signal);
+  assert.equal(video.kind, "video");
+  assert.equal(video.name, "A video");
+  info = { ...info, duration: 61 };
+  await assert.rejects(provider.inspect(watch, signal), /limit/);
+  info = { ...info, live_status: "is_upcoming" };
+  await assert.rejects(provider.inspect(watch, signal), /not live yet/);
+  await assert.rejects(provider.resolve(channel, signal), /no longer live/);
+  info = { ...info, live_status: "is_live", url: "https://media.example/live" };
+  assert.equal(await provider.check(channel), "online");
+  assert.equal((await provider.inspect(watch, signal)).kind, "live");
+  assert.equal(
+    (await provider.resolve(channel, signal)).inputs[0].url,
+    info.url,
+  );
+  info = {
+    duration: 20,
+    live_status: "not_live",
+    requested_formats: [
+      { url: "https://media.example/video" },
+      {
+        url: "https://media.example/audio",
+        http_headers: { Referer: "https://www.youtube.com/" },
+      },
+    ],
+  };
+  assert.deepEqual((await provider.resolve(video, signal)).inputs, [
+    { url: info.requested_formats[0].url, headers: undefined },
+    {
+      url: info.requested_formats[1].url,
+      headers: info.requested_formats[1].http_headers,
+    },
+  ]);
+  provider.close();
+});
+
 test("stale URL lookup cannot override a newer selection", async () => {
   const lookup = deferred(),
     resolving = deferred();
@@ -259,7 +356,7 @@ test("votes count current listeners and ignore stale expiry callbacks", () => {
 
 test("Twitch distinguishes offline and infrastructure failures, including fallback", async () => {
   let stderr = "ERROR: first is offline";
-  const twitch = new Twitch(config({ probeCacheMs: 0 }), async () => {
+  const twitch = new Streams(config({ probeCacheMs: 0 }), async () => {
     throw { stderr };
   });
   assert.equal(
@@ -274,7 +371,7 @@ test("Twitch distinguishes offline and infrastructure failures, including fallba
 test("concurrent probes share work and a cancelled consumer does not cancel another", async () => {
   const pending = deferred();
   let calls = 0;
-  const twitch = new Twitch(config(), async () => {
+  const twitch = new Streams(config(), async () => {
     calls++;
     return pending.promise;
   });
@@ -417,6 +514,185 @@ test("unsuccessful suggestions are rate limited before starting another lookup",
   assert.equal(calls, 1);
   assert.match(f.sent.at(-1).content, /Try again/);
   f.commands.close();
+});
+
+const firstVideo = "https://youtu.be/jNQXAC9IVRw";
+const secondVideo = "https://youtu.be/M7lc1UVf-VE";
+const thirdVideo = "https://youtu.be/aqz-KE-bpKQ";
+
+function asVideo(link) {
+  return { ...youtubeSource(link), kind: "video" };
+}
+
+test("approved batches start outside live priority and subsequent videos join the queue", async () => {
+  const f = commandFixture(
+    { suggestionCooldownMs: 0, switchCooldownMs: 0 },
+    {
+      inspect: async (target) => ({ ...target, kind: "video" }),
+    },
+  );
+  f.voice.members.set("viewer", { id: "viewer", user: {} });
+  const viewerVote = { ...f.message("t!yes"), author: { id: "viewer" } };
+  f.relay.change(twitchSource("previous"));
+  await f.commands.handle(f.message(`t!queue ${firstVideo} ${secondVideo}`));
+  assert.equal(f.relay.videoRequests.length, 0);
+  await f.commands.handle(viewerVote);
+  assert.equal(f.relay.override.id, "previous");
+  assert.equal(f.relay.videoRequest.source.id, asVideo(firstVideo).id);
+  const generation = f.relay.generation;
+  await f.commands.handle(f.message(`t!suggest ${thirdVideo}`));
+  await f.commands.handle(viewerVote);
+  assert.equal(f.relay.generation, generation);
+  assert.deepEqual(
+    f.relay.videoRequests.map(({ source }) => source.id),
+    [firstVideo, secondVideo, thirdVideo].map((link) => asVideo(link).id),
+  );
+  await f.commands.handle(f.message("t!queue"));
+  assert.match(
+    f.sent.at(-1).content,
+    /1\. YouTube M7lc1UVf-VE\n2\. YouTube aqz-KE-bpKQ/,
+  );
+  await f.commands.handle({
+    ...f.message("t!remove 1"),
+    author: { id: "other" },
+  });
+  assert.equal(f.relay.videoRequests.length, 3);
+  await f.commands.handle(f.message("t!remove 1"));
+  assert.equal(f.relay.videoRequests.length, 2);
+  await f.commands.handle(f.message("t!skip"));
+  assert.equal(f.relay.videoRequest.source.id, asVideo(thirdVideo).id);
+  await f.commands.handle(f.message("t!auto"));
+  assert.equal(f.relay.videoRequests.length, 0);
+  assert.equal(f.relay.override, null);
+  f.commands.close();
+});
+
+test("a lone listener starts an approved video without waiting for vote expiry", async () => {
+  const f = commandFixture(
+    {},
+    { inspect: async (target) => ({ ...target, kind: "video" }) },
+  );
+  await f.commands.handle(f.message(`t!suggest ${firstVideo}`));
+  assert.equal(f.relay.videoRequest.source.id, asVideo(firstVideo).id);
+  assert.equal(f.commands.votes.active, null);
+  assert.match(f.sent.at(-1).content, /Vote passed/);
+  f.commands.close();
+});
+
+test("video queue rejects duplicate links, excess entries and live broadcasts", async () => {
+  const f = commandFixture(
+    { suggestionCooldownMs: 0, switchCooldownMs: 0, youtubeVideoQueueLimit: 1 },
+    {
+      inspect: async (target) => ({
+        ...target,
+        kind: target.id === youtubeSource(thirdVideo).id ? "live" : "video",
+      }),
+    },
+  );
+  await f.commands.handle(
+    f.message(`t!queue ${firstVideo} ${youtubeSource(firstVideo).url}`),
+  );
+  assert.match(f.sent.at(-1).content, /only once/);
+  await f.commands.handle(f.message(`t!queue ${firstVideo} ${thirdVideo}`));
+  assert.match(f.sent.at(-1).content, /accepts finished videos/);
+  assert.equal(f.commands.votes.active, null);
+  f.relay.enqueueVideos([asVideo(thirdVideo)], "someone", f.channel);
+  await f.commands.handle(f.message(`t!queue ${firstVideo} ${secondVideo}`));
+  assert.match(f.sent.at(-1).content, /can hold 1/);
+  assert.equal(f.commands.votes.active, null);
+  f.commands.close();
+});
+
+test("a failed video is skipped and the last EOF rechecks the latest live priority", async () => {
+  const c = config({
+    streamers: ["first", "https://www.youtube.com/@Example/live"],
+  });
+  const played = [],
+    failed = [];
+  let nextLive = c.sources[0];
+  const first = asVideo(firstVideo),
+    second = asVideo(secondVideo);
+  const relay = new Relay(
+    c,
+    {
+      availability: async () => [{ source: nextLive, state: "online" }],
+      resolve: async (source) => {
+        if (source.id === first.id) throw new Error("media unavailable");
+        return source.url;
+      },
+    },
+    {
+      play: async (source, _input, _signal, progress) => {
+        played.push(source.id);
+        progress();
+        if (source.kind === "video") nextLive = c.sources[1];
+        else relay.stop();
+      },
+    },
+    silent,
+  );
+  relay.on("videoFailed", ({ source }) => failed.push(source.id));
+  relay.enqueueVideos([first, second], "listener");
+  await relay.run();
+  assert.deepEqual(failed, [first.id]);
+  assert.deepEqual(played, [second.id, c.sources[1].id]);
+  assert.equal(relay.videoRequest, undefined);
+});
+
+test("moderator intervention wins over a finishing video and its waiting queue", async () => {
+  const started = deferred(),
+    finish = deferred();
+  const first = asVideo(firstVideo),
+    second = asVideo(secondVideo);
+  const played = [];
+  const relay = new Relay(
+    config(),
+    { check: async () => "online", resolve: async (source) => source.url },
+    {
+      play: async (source) => {
+        played.push(source.id);
+        if (source.id === first.id) {
+          started.resolve();
+          await finish.promise;
+        } else relay.stop();
+      },
+    },
+    silent,
+  );
+  relay.enqueueVideos([first, second], "listener");
+  const loop = relay.run();
+  await started.promise;
+  relay.change(twitchSource("moderator"));
+  finish.resolve();
+  await loop;
+  assert.deepEqual(played, [first.id, "moderator"]);
+  assert.equal(relay.videoRequests.length, 0);
+});
+
+test("ending a video break applies automatic return to a newly available live priority", async () => {
+  const c = config({ returnToPriority: "automatic" });
+  const relay = new Relay(
+    c,
+    {
+      check: async (_source, _signal, fresh) => {
+        assert.equal(fresh, true);
+        return "online";
+      },
+      availability: async (_sources, _signal, fresh) => {
+        assert.equal(fresh, true);
+        return [{ source: c.sources[0], state: "online" }];
+      },
+    },
+    {},
+    silent,
+  );
+  relay.change(twitchSource("previous"));
+  relay.enqueueVideos([asVideo(firstVideo)], "listener");
+  relay.skipVideo();
+  assert.deepEqual(await relay.candidates(new AbortController().signal), [
+    c.sources[0],
+  ]);
+  assert.equal(relay.override, null);
 });
 
 test("priority monitoring does not overlap or demote a stream on unknown results", async () => {

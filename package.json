@@ -1,7 +1,7 @@
 {
   "name": "twitch2discord",
   "version": "3.0.0",
-  "description": "Configurable Twitch video relay for Discord voice channels",
+  "description": "Twitch and YouTube video relay for Discord voice channels",
   "private": true,
   "main": "index.js",
   "engines": {
@@ -14,8 +14,8 @@
     "config:check": "node index.js --check-config",
     "diagnose": "node index.js --diagnose",
     "smoke": "node scripts/smoke.js",
-    "format": "prettier --write index.js src scripts test",
-    "format:check": "prettier --check index.js src scripts test",
+    "format": "prettier --write index.js src scripts stage-loop test",
+    "format:check": "prettier --check index.js src scripts stage-loop test",
     "service:install": "node scripts/service.js"
   },
   "dependencies": {

@@ -1,8 +1,11 @@
 # Twitch2Discord
 
-Play Twitch streams in a Discord voice channel. Choose your streamers in
-`config.json`, highest priority first. Listeners can suggest streams and vote;
-moderators can switch streams directly.
+Play Twitch and YouTube live streams in a Discord voice channel. Choose your
+streamers in `config.json`, highest priority first. Listeners can vote to watch
+YouTube videos during a break from live playback, or queue several in order.
+
+For an unattended local movie on a Discord Stage, see the separate
+[Stage movie loop](stage-loop/README.md).
 
 **Account limitation:** this uses a Discord user account, not a bot token.
 [Discord prohibits selfbots](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots)
@@ -32,7 +35,7 @@ Open a terminal in the cloned project folder, then:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade yt-dlp
+.venv/bin/python -m pip install --upgrade 'yt-dlp[default]'
 npm ci
 cp config.example.json config.json
 chmod 600 config.json
@@ -44,7 +47,12 @@ Edit `config.json`. Set these five values:
 - `guildId`: your server ID.
 - `channelId`: the voice channel ID.
 - `commandChannelId`: the text channel where commands will work.
-- `streamers`: your Twitch usernames, in priority order.
+- `streamers`: Twitch usernames or channel URLs and YouTube channel URLs, in priority order.
+
+For example, `"streamers": ["first_twitch_channel", "https://www.youtube.com/@YourYouTubeChannel/live", "second_twitch_channel"]`.
+The YouTube entry follows the channel's current live broadcast. YouTube
+extraction uses the relay's Node runtime and the EJS component installed by
+`yt-dlp[default]`. See the [yt-dlp EJS setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 
 Use Discord's Developer Mode → Copy ID to get IDs. Keep IDs in quotes.
 The account needs View Channel, Connect, Speak and Video in voice, and
@@ -108,21 +116,33 @@ Send `t!help` in the command channel. With the default names:
 | --- | --- |
 | `t!now` / `t!status` | Current stream and relay status |
 | `t!priority` / `t!check` | Your channel list / who is live |
-| `t!suggest <username>` | Suggest a stream while in voice |
+| `t!suggest <channel or YouTube link>` | Suggest a live stream or a YouTube video |
+| `t!queue` | Show the current video request and numbered waiting videos |
+| `t!queue <link> [link ...]` | Vote on up to five YouTube videos in the order given |
+| `t!remove <position>` | Remove your waiting video, or any waiting video if you are a moderator |
 | `t!yes` / `t!no` / `t!vote` | Vote or check the current vote |
-| `t!play <username>` | Moderator: select a stream |
-| `t!auto` | Moderator: return to the priority list |
+| `t!play <channel or YouTube link>` | Moderator: select a stream or video and clear waiting videos |
+| `t!skip` | Moderator: advance to the next video or return to live playback |
+| `t!auto` | Moderator: clear the videos and use the live priority list |
 | `t!cancel` / `t!restart` | Moderator: cancel a vote / retry playback |
 
+The first approved video starts immediately. Other approved videos play in
+order after it. Once the queue empties, the relay checks live availability again
+and returns to the previous live selection if it is still available, subject to
+the regular priority rules. A failed video is skipped. The queue lasts until
+the relay restarts. `t!restart` retries the current playback and keeps waiting
+videos. `t!cancel` closes a pending vote or lookup.
+
 Moderators need Manage Server or Administrator, or a configured moderator role.
-Votes count current voice listeners; ties fail. If nothing is live, the relay
-waits and checks again. Network errors do not immediately discard a selection.
+Votes count current voice listeners. A lone listener's video request starts
+without waiting when one yes is enough. Ties fail. If nothing is live, the relay
+waits and checks again. Network errors do not immediately discard a live selection.
 
 ## Update
 
 Stop the relay, pull the new code, and run `npm ci`. Restart after checking any
-changed settings. Update yt-dlp with `.venv/bin/python -m pip install --upgrade
-yt-dlp`. Your ignored `config.json` is not replaced by Git updates.
+changed settings. Update yt-dlp with `.venv/bin/python -m pip install --upgrade 'yt-dlp[default]'`.
+Git updates leave your ignored `config.json` in place.
 
 ## If something fails
 

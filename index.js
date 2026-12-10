@@ -3,7 +3,7 @@
 const { loadConfig } = require("./src/config");
 const { preflight } = require("./src/preflight");
 const { createLogger } = require("./src/log");
-const { Twitch } = require("./src/twitch");
+const { Streams } = require("./src/streams");
 const { Relay } = require("./src/relay");
 const { Media, settledWithin } = require("./src/media");
 const { Commands } = require("./src/commands");
@@ -53,7 +53,7 @@ async function main() {
   }
   const { Client } = require("@lng2004/discord.js-selfbot-v13");
   const client = new Client({ checkUpdate: false });
-  const twitch = new Twitch(config);
+  const streams = new Streams(config);
   let streamer, relay, commands, priorityTimer, loop;
   let closing = false;
   async function shutdown(reason, code = 0) {
@@ -63,7 +63,7 @@ async function main() {
     clearInterval(priorityTimer);
     commands?.close();
     relay?.stop();
-    twitch.close();
+    streams.close();
     const cleanup = (async () => {
       try {
         await Promise.resolve(streamer?.leaveVoice());
@@ -145,11 +145,19 @@ async function main() {
         throw new Error("Voice connection failed.");
       relay = new Relay(
         config,
-        twitch,
+        streams,
         new Media(api, streamer, config, log),
         log,
       );
-      commands = new Commands(config, client, guild, voice, relay, twitch, log);
+      commands = new Commands(
+        config,
+        client,
+        guild,
+        voice,
+        relay,
+        streams,
+        log,
+      );
       priorityTimer = setInterval(() => {
         void commands.monitor().catch(fatal);
       }, config.priorityPollIntervalMs);
